@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Team Workspace Activity</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <h1>Team Workspace</h1>
+    <form id="sign-in-form">
+    <label>
+        Workspace email
+        <input name="email" type="email" autocomplete="username" required />
+    </label>
+
+    <label>
+        Workspace password
+        <input name="password" type="password" autocomplete="current-password" required />
+    </label>
+
+    <button type="submit">Sign in</button>
+    </form>
+
+    <p id="auth-status" role="status"></p>
+
+    <section id="linkedin-accounts" aria-label="LinkedIn accounts" hidden>
+      <h2>LinkedIn accounts</h2>
+      <ul id="linkedin-account-list"></ul>
+      <button id="add-linkedin-account" type="button" hidden>
+        Add this LinkedIn account
+      </button>
+      <p id="linkedin-import-status" role="status" hidden></p>
+    </section>
+
+    <button id="extension-logout" type="button" hidden>Log out</button>
+    <button id="show-linkedin-panel" type="button">Show panel</button>
+    <script src="popup.js" defer></script>
+  </body>
+</html>

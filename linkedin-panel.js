@@ -1,0 +1,701 @@
+(() => {
+  if (globalThis.teamWorkspacePanelLoaded) return
+  const panel = document.createElement('aside')
+  panel.id = 'team-workspace-panel'
+
+  function applyPanelTheme(value) {
+    panel.dataset.twTheme = value === 'dark' ? 'dark' : 'light'
+  }
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.workspaceTheme) {
+      applyPanelTheme(changes.workspaceTheme.newValue)
+    }
+  })
+
+  void chrome.storage.local.get('workspaceTheme').then(({ workspaceTheme }) => {
+    applyPanelTheme(workspaceTheme)
+  })
+
+  panel.setAttribute('aria-label', 'Team Workspace')
+  const title = document.createElement('strong')
+  title.textContent = 'Team Workspace'
+  const memberLabel = document.createElement('p')
+  panel.append(title, memberLabel)
+  const connectButton = document.createElement('button')
+  connectButton.type = 'button'
+  connectButton.textContent = 'Log Connect'
+  const actionStatus = document.createElement('p')
+  actionStatus.setAttribute('role', 'status')
+  const acceptButton = document.createElement('button')
+  acceptButton.type = 'button'
+  acceptButton.textContent = 'Log Accept'
+  panel.append(connectButton, acceptButton, actionStatus)
+  const profileActivity = document.createElement('p')
+  const toolbar = document.createElement('header')
+  toolbar.className = 'tw-toolbar'
+  const body = document.createElement('div')
+  body.className = 'tw-body'
+  const profileSummary = document.createElement('h2')
+  profileSummary.className = 'tw-profile-name'
+  profileSummary.textContent = 'LinkedIn profile'
+  const profileConnections = document.createElement('p')
+  profileConnections.className = 'tw-profile-connections'
+  profileConnections.hidden = true
+  const profileHeadline = document.createElement('p')
+  profileHeadline.className = 'tw-profile-headline'
+  profileHeadline.hidden = true
+  const profileLocationLine = document.createElement('p')
+  profileLocationLine.className = 'tw-profile-location'
+  profileLocationLine.hidden = true
+  const signInPrompt = document.createElement('p')
+  signInPrompt.textContent = 'Sign in from the extension icon to view and log activity.'
+  const memberControls = document.createElement('div')
+  memberControls.hidden = true
+  memberControls.append(
+    memberLabel, profileActivity, connectButton, acceptButton, actionStatus,
+  )
+  const chatButton = document.createElement('button')
+  chatButton.type = 'button'
+  chatButton.textContent = 'Mark as Chat'
+  chatButton.addEventListener('click', () => void logAction('LOG_CHAT'))
+  acceptButton.after(chatButton)
+  const statusLabel = document.createElement('label')
+  statusLabel.textContent = 'Update status '
+  const statusSelect = document.createElement('select')
+  for (const [value, label] of [
+    ['', 'Choose a status'],
+    ['LOG_ACCEPT', '✓ Accepted'],
+    ['LOG_CHAT', '💬 Chat'],
+    ['LOG_FAILED', '✕ Failed'],
+    ['LOG_NOT_INTERESTED', '⊘ Not interested'],
+  ]) {
+    statusSelect.add(new Option(label, value))
+  }
+  const saveStatusButton = document.createElement('button')
+  saveStatusButton.type = 'button'
+  saveStatusButton.textContent = 'Save status'
+  saveStatusButton.disabled = true
+  statusLabel.append(statusSelect)
+  acceptButton.before(statusLabel, saveStatusButton)
+  acceptButton.hidden = true
+  chatButton.hidden = true
+  statusSelect.addEventListener('change', () => {
+    saveStatusButton.disabled = !statusSelect.value
+  })
+  saveStatusButton.addEventListener('click', async () => {
+    const action = statusSelect.value
+    if (!action) return
+    statusSelect.disabled = true
+    saveStatusButton.disabled = true
+    try {
+      await logAction(action)
+    } finally {
+      statusSelect.disabled = false
+      statusSelect.value = ''
+      saveStatusButton.disabled = true
+    }
+  })
+  const contactHistory = document.createElement('section')
+  contactHistory.className = 'tw-contact-history'
+  const contactHistoryTitle = document.createElement('h3')
+  contactHistoryTitle.textContent = 'Contact history'
+  const contactHistoryList = document.createElement('ul')
+  const contactHistoryEmpty = document.createElement('p')
+  contactHistoryEmpty.textContent = 'No contact history yet.'
+  contactHistory.append(
+    contactHistoryTitle,
+    contactHistoryList,
+    contactHistoryEmpty,
+  )
+  memberLabel.after(contactHistory)
+  const contactStatusLabels = {
+    pending: 'Pending',
+    accepted: 'Accepted',
+    chat: 'Chat',
+    failed: 'Failed',
+    not_interested: 'Not interested',
+  }
+  function renderOutreachControls(result) {
+    const ready =
+      typeof result?.hasOwnConnection === 'boolean' && !result.accountError
+    connectButton.hidden = !ready || result.hasOwnConnection
+    statusLabel.hidden = !ready || !result.hasOwnConnection
+    saveStatusButton.hidden = statusLabel.hidden
+    const currentStatus = contactStatusLabels[result?.ownStatus] ?? 'Unknown status'
+    statusLabel.firstChild.textContent = statusLabel.hidden
+      ? 'Update status '
+      : `Current status: ${currentStatus}. Update status `
+  }
+  renderOutreachControls()
+  const contactDateFormatter = new Intl.DateTimeFormat('en', {
+    dateStyle: 'medium',
+    timeZone: 'UTC',
+  })
+  function renderContactHistory(entries = [], message = 'No contact history yet.') {
+    const rows = entries.map((entry) => {
+      const row = document.createElement('li')
+      const date = contactDateFormatter.format(new Date(entry.contactedAt))
+      const status = contactStatusLabels[entry.status] ?? 'Unknown status'
+      const accountName = document.createElement('span')
+      accountName.className = `tw-history-account--${entry.accountState}`
+      accountName.textContent = entry.accountName
+      const stateLabel = {
+        active: 'Active',
+        suspended: 'Suspended',
+      }[entry.accountState]
+      if (stateLabel) accountName.append(` (${stateLabel})`)
+      const statusIcons = {
+        pending: '◷',
+        accept: '✓',
+        accepted: '✓',
+        chat: '💬',
+        failed: '✕',
+        not_interested: '⊘',
+      }
+
+      const statusBadge = document.createElement('span')
+      statusBadge.className = 'tw-history-status'
+      statusBadge.dataset.status = entry.status ?? 'unknown'
+
+      const icon = document.createElement('span')
+      icon.setAttribute('aria-hidden', 'true')
+      icon.textContent = statusIcons[entry.status] ?? '•'
+
+      statusBadge.append(icon, status)
+      const details = document.createElement('details')
+      details.className = 'tw-history-entry'
+
+      const summary = document.createElement('summary')
+      summary.className = 'tw-history-summary'
+      summary.append(accountName, statusBadge)
+
+      const metadata = document.createElement('dl')
+      metadata.className = 'tw-history-metadata'
+
+      for (const [label, value] of [
+        ['Workspace member', entry.memberName],
+        ['Account', entry.accountName],
+        ['Account state', stateLabel],
+        ['Contacted', date],
+      ]) {
+        if (!value) continue
+
+        const term = document.createElement('dt')
+        term.textContent = label
+
+        const description = document.createElement('dd')
+        description.textContent = value
+
+        metadata.append(term, description)
+      }
+
+      details.append(summary, metadata)
+      row.append(details)
+      return row
+    })
+    contactHistoryList.replaceChildren(...rows)
+    contactHistoryList.hidden = rows.length === 0
+    contactHistoryEmpty.hidden = rows.length > 0
+    contactHistoryEmpty.textContent = message
+  }
+  const profileHeader = document.createElement('div')
+  profileHeader.className = 'tw-profile-header'
+  const profileAvatar = document.createElement('img')
+  profileAvatar.className = 'tw-profile-avatar'
+  profileAvatar.alt = ''
+  profileAvatar.hidden = true
+  profileHeader.append(profileAvatar, profileSummary)
+  const profileDetails = document.createElement('div')
+  profileDetails.className = 'tw-profile-details'
+  profileSummary.replaceWith(profileDetails)
+  profileDetails.append(
+    profileSummary,
+    profileConnections,
+    profileHeadline,
+    profileLocationLine,
+  )
+  body.append(profileHeader, signInPrompt, memberControls)
+  function toolbarButton(label, symbol) {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.textContent = symbol
+    button.title = label
+    button.setAttribute('aria-label', label)
+    return button
+  }
+  const minimizeButton = toolbarButton('Minimize panel', '−')
+  const closeButton = toolbarButton('Close panel', '×')
+  toolbar.append(title, minimizeButton, closeButton)
+  panel.replaceChildren(toolbar, body)
+  let panelClosed = false
+  minimizeButton.addEventListener('click', () => {
+    body.hidden = !body.hidden
+    panel.classList.toggle('tw-minimized', body.hidden)
+    const label = body.hidden ? 'Restore panel' : 'Minimize panel'
+    minimizeButton.textContent = body.hidden ? '□' : '−'
+    minimizeButton.title = label
+    minimizeButton.setAttribute('aria-label', label)
+  })
+  closeButton.addEventListener('click', () => {
+    panelClosed = true
+    panel.remove()
+  })
+  toolbar.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || event.target.closest('button')) return
+    const rect = panel.getBoundingClientRect()
+    const offsetX = event.clientX - rect.left
+    const offsetY = event.clientY - rect.top
+    toolbar.setPointerCapture(event.pointerId)
+    function move(event) {
+      const maxLeft = Math.max(0, window.innerWidth - panel.offsetWidth)
+      const maxTop = Math.max(0, window.innerHeight - panel.offsetHeight)
+      panel.style.left = `${Math.max(0, Math.min(maxLeft, event.clientX - offsetX))}px`
+      panel.style.top = `${Math.max(0, Math.min(maxTop, event.clientY - offsetY))}px`
+    }
+    toolbar.addEventListener('pointermove', move)
+    toolbar.addEventListener('lostpointercapture', () => {
+      toolbar.removeEventListener('pointermove', move)
+    }, { once: true })
+  })
+  let activityPath = null
+  let activityRequest = 0
+  async function loadProfileActivity() {
+    const path = location.pathname
+    const request = ++activityRequest
+    activityPath = path
+    // profileActivity.textContent = 'Loading activity status…'
+    renderOutreachControls()
+    renderContactHistory([], 'Loading contact history…')
+    try {
+      // Inside loadProfileActivity()
+      const pageUrl = location.href
+      const senderProfileUrl = await detectLinkedInSelfProfile()
+      if (request !== activityRequest || location.pathname !== path) return
+      const result = await chrome.runtime.sendMessage({
+        type: 'GET_PROFILE_ACTIVITY',
+        pageUrl,
+        senderProfileUrl,
+      })
+      if (request !== activityRequest || location.pathname !== path) return
+      renderOutreachControls(result)
+      if (result?.error || !Array.isArray(result?.history)) {
+        renderContactHistory([], 'Could not load contact history.')
+      } else {
+        renderContactHistory(result.history)
+      }
+      // profileActivity.textContent =
+      //   result?.error ??
+      //   result?.accountError ??
+      //   (typeof result?.hasOwnConnection !== 'boolean'
+      //     ? 'Could not verify the sending account. Reload the extension and refresh this tab.'
+      //     : `Connect: ${result.connected ? 'Logged' : 'Not logged'} · ` +
+      //       `Accept: ${result.accepted ? 'Logged' : 'Not logged'}`)
+    } catch {
+      if (request === activityRequest && location.pathname === path) {
+        profileActivity.textContent = 'Could not load activity status.'
+        renderContactHistory([], 'Could not load contact history.')
+      }
+    }
+  }
+  async function logAction(type) {
+    if (connectButton.disabled || acceptButton.disabled) return
+
+    connectButton.disabled = true
+    acceptButton.disabled = true
+    actionStatus.textContent = 'Saving…'
+
+    try {
+      const pageUrl = location.href
+      const senderProfileUrl = await detectLinkedInSelfProfile()
+
+      if (location.href !== pageUrl) return
+
+      if (!senderProfileUrl) {
+        actionStatus.textContent = 'Could not identify your active LinkedIn account.'
+        return
+      }
+
+      if (type === 'LOG_CONNECT') {
+        await updatePanel(true)
+        if (location.href !== pageUrl) return
+      }
+
+      const displayName = profileSummary.textContent.trim()
+
+      const candidateDetails =
+        type === 'LOG_CONNECT' &&
+        avatarProfilePath === location.pathname &&
+        displayName &&
+        displayName !== 'LinkedIn profile'
+          ? {
+              profileUrl: pageUrl,
+              display_name: displayName,
+              connection_count: profileConnections.textContent
+                .trim()
+                .replace(/\s+connections?$/i, ''),
+              headline: profileHeadline.textContent.trim(),
+              location: profileLocationLine.textContent.trim(),
+              avatar_url: profileAvatar.hidden
+                ? null
+                : profileAvatar.getAttribute('src'),
+            }
+          : null
+
+      const result = await chrome.runtime.sendMessage({
+        type,
+        pageUrl,
+        senderProfileUrl,
+        candidateDetails,
+      })
+
+      if (location.href !== pageUrl) return
+
+      actionStatus.textContent = result?.message ?? 'Could not save the action.'
+      await loadProfileActivity()
+    } catch {
+      actionStatus.textContent =
+        'Could not reach the extension. Refresh and try again.'
+    } finally {
+      connectButton.disabled = false
+      acceptButton.disabled = false
+    }
+  }
+  connectButton.addEventListener('click', () => void logAction('LOG_CONNECT'))
+  acceptButton.addEventListener('click', () => void logAction('LOG_ACCEPT'))
+  let avatarProfilePath = null
+  function readConnectionCountText(element) {
+    const parts = element.querySelectorAll(':scope > p')
+    if (parts.length === 2) {
+      return [...parts].map((part) => part.textContent.trim()).join(' ')
+    }
+    return element.textContent.trim()
+  }
+  async function updatePanel(readOnly = false) {
+    const path = location.pathname
+    if (avatarProfilePath !== path) {
+      avatarProfilePath = path
+      profileAvatar.hidden = true
+      profileAvatar.removeAttribute('src')
+      actionStatus.textContent = ''
+      statusSelect.value = ''
+      saveStatusButton.disabled = true
+    }
+    if ((panelClosed && readOnly !== true) || !/^\/in\/[^/]+\/?$/.test(path)) {
+      panel.remove()
+      return
+    }
+    if (!panelClosed && !panel.isConnected) document.body.append(panel)
+    const profilePath = path.replace(/\/$/, '')
+    const contactLink = [...document.querySelectorAll('a[href]')].find((link) =>
+      link.origin === location.origin &&
+      link.pathname.replace(/\/$/, '') === `${profilePath}/overlay/contact-info` &&
+      link.getClientRects().length > 0,
+    )
+    let profileHeading = null
+    let profileCard = null
+    for (
+      let container = contactLink?.parentElement;
+      container && container !== document.body;
+      container = container.parentElement
+    ) {
+      const headings = [...container.querySelectorAll('h1, h2')].filter(
+        (heading) => heading.getClientRects().length > 0 && heading.textContent.trim(),
+      )
+      if (headings.length === 1) {
+        profileHeading = headings[0]
+        profileCard = container
+        break
+      }
+      if (headings.length > 1) break
+    }
+    profileHeading ??= document.querySelector(
+      'h2:has(+ svg[id="shield-check-outline-medium"]), main h1, [role="main"] h1',
+    )
+    profileSummary.textContent =
+      profileHeading?.textContent.trim() || 'LinkedIn profile'
+    let connections
+    for (
+      let container = profileCard;
+      container && container !== document.body;
+      container = container.parentElement
+    ) {
+      const hasAnotherHeading = [...container.querySelectorAll('h1, h2')].some(
+        (heading) => heading !== profileHeading &&
+          heading.getClientRects().length > 0 &&
+          heading.textContent.trim(),
+      )
+      if (hasAnotherHeading) break
+      const countPattern = /^\d[\d,.]*\+?\s+connections?$/i
+      connections = [...container.querySelectorAll('a[href*="connectionOf="]')]
+        .filter((link) => link.getClientRects().length > 0)
+        .map((link) => link.textContent.trim())
+        .find((text) => countPattern.test(text))
+      if (!connections) {
+        connections = [...container.querySelectorAll('p, span, div')]
+          .filter((element) =>
+            !panel.contains(element) &&
+            element.getClientRects().length > 0,
+          )
+          .map(readConnectionCountText)
+          .find((text) => countPattern.test(text))
+      }
+      if (connections) break
+    }
+    if (!connections && contactLink) {
+      const profileArea =
+        contactLink.closest('main, [role="main"]') ?? document.body
+      const countPattern = /^\d[\d,.]*\+?\s+connections?$/i
+      for (const element of profileArea.querySelectorAll(
+        'h1, h2, h3, [role="heading"], a, p, span, div',
+      )) {
+        if (panel.contains(element) || !element.getClientRects().length) continue
+        const followsContactLink = Boolean(
+          contactLink.compareDocumentPosition(element) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        )
+        if (!followsContactLink || contactLink.contains(element)) continue
+        if (element.matches('h1, h2, h3, [role="heading"]')) break
+        const text = readConnectionCountText(element)
+        if (countPattern.test(text)) {
+          connections = text
+          break
+        }
+      }
+    }
+    const headline = profileCard
+      ?.querySelector('p.ekfjwt.ekfewa')
+      ?.textContent.trim()
+    profileConnections.textContent = connections ?? ''
+    profileConnections.hidden = !connections
+    profileHeadline.textContent = headline ?? ''
+    profileHeadline.hidden = !headline
+    let profileLocation
+    for (
+      let container = profileCard ? contactLink?.parentElement : null;
+      container && profileCard.contains(container);
+      container = container.parentElement
+    ) {
+      const candidates = [...container.querySelectorAll('p.ekfjwr.ekfexg')]
+        .filter((element) =>
+          element.getClientRects().length > 0 &&
+          element.textContent.trim() &&
+          Boolean(
+            element.compareDocumentPosition(contactLink) &
+              Node.DOCUMENT_POSITION_FOLLOWING,
+          ),
+        )
+      if (candidates.length === 1) {
+        profileLocation = candidates[0].textContent.trim()
+        break
+      }
+      if (candidates.length > 1) break
+    }
+    profileLocationLine.textContent = profileLocation ?? ''
+    profileLocationLine.hidden = !profileLocation
+    if (contactLink && profileCard && profileHeading) {
+      const nameRect = profileHeading.getBoundingClientRect()
+
+      for (
+        let container = profileCard;
+        container && container !== document.body;
+        container = container.parentElement
+      ) {
+        const photos = [...container.querySelectorAll('img')].filter((image) => {
+          if (panel.contains(image)) return false
+
+          const source = image.currentSrc || image.src
+          if (!/^https:\/\/media\.licdn\.com\//i.test(source)) return false
+
+          const photoPath = new URL(source).pathname
+          if (!/profile-(?:displayphoto|framedphoto)[-_]/i.test(photoPath)) {
+            return false
+          }
+
+          const rect = image.getBoundingClientRect()
+          return (
+            rect.width >= 64 &&
+            rect.height >= 64 &&
+            rect.width / rect.height >= 0.8 &&
+            rect.width / rect.height <= 1.25 &&
+            rect.bottom <= nameRect.top + 12 &&
+            Math.abs(rect.left - nameRect.left) <= 80
+          )
+        })
+
+        if (photos.length === 0) continue
+        if (photos.length > 1) break
+
+        const avatarUrl = photos[0].currentSrc || photos[0].src
+        if (profileAvatar.getAttribute('src') !== avatarUrl) {
+          profileAvatar.src = avatarUrl
+        }
+
+        profileAvatar.hidden = false
+        break
+      }
+    }
+    if (readOnly === true) {
+      const displayName = profileHeading?.textContent.trim()
+      if (!displayName || !contactLink || !profileCard) return null
+
+      return {
+        profileUrl: location.href,
+        display_name: displayName,
+        avatar_url: profileAvatar.hidden ? null : profileAvatar.getAttribute('src'),
+        headline: headline || null,
+        location: profileLocation || null,
+        connection_count: connections?.replace(/\s+connections?$/i, '') || null,
+      }
+    }
+    try {
+      const status = await chrome.runtime.sendMessage({
+        type: 'GET_MEMBER_STATUS',
+      })
+      if (panelClosed || location.pathname !== path) return
+      const signedIn = status?.signedIn === true
+      signInPrompt.textContent =
+        'Sign in from the extension icon to view and log activity.'
+      signInPrompt.hidden = signedIn
+      memberControls.hidden = !signedIn
+      if (signedIn) {
+        memberLabel.textContent = `Signed in as ${status.name}`
+        if (activityPath !== path) void loadProfileActivity()
+      } else {
+        activityPath = null
+      }
+    } catch (error) {
+      if (error?.message?.includes('Extension context invalidated')) {
+        clearInterval(panelUpdateTimer)
+        panel.remove()
+        return
+      }
+      if (panelClosed || location.pathname !== path) return
+      console.error('Panel session check failed:', error)
+      memberControls.hidden = true
+      signInPrompt.hidden = false
+      signInPrompt.textContent = 'Could not check your extension session.'
+    }
+  }
+  chrome.runtime.onMessage.addListener((message) => {
+    if (message?.type === 'WORKSPACE_SESSION_CHANGED') {
+      activityPath = null
+      void updatePanel()
+    }
+  })
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type !== 'SHOW_LINKEDIN_PANEL') return
+    panelClosed = false
+    void updatePanel()
+    sendResponse({ ok: true })
+  })
+    function profileLinkInMenu(meButton) {
+    const menuId = meButton.getAttribute('aria-controls')
+    const isVisible = (element) => element.getClientRects().length > 0
+    let menu = menuId ? document.getElementById(menuId) : null
+
+    if (!menu) {
+      const signOut = [...document.querySelectorAll('a, button, [role="menuitem"]')]
+        .find((element) =>
+          isVisible(element) && element.textContent.trim() === 'Sign out',
+        )
+
+      for (
+        let parent = signOut?.parentElement;
+        parent && !parent.matches('body, header, nav, main, [role="main"]');
+        parent = parent.parentElement
+      ) {
+        if (parent.querySelector('a[href*="/in/"]')) {
+          menu = parent
+          break
+        }
+      }
+    }
+
+    if (!menu || !isVisible(menu)) return null
+
+    const links = [...menu.querySelectorAll('a[href]')].filter((link) =>
+      isVisible(link) &&
+      link.origin === location.origin &&
+      /^\/in\/[^/]+\/?$/.test(link.pathname),
+    )
+
+    const labeled = links.filter((link) => link.textContent.trim() === 'View profile')
+    const urls = new Map(
+      (labeled.length ? labeled : links).map((link) => [
+        link.pathname.replace(/\/$/, ''),
+        link.href,
+      ]),
+    )
+
+    return urls.size === 1 ? urls.values().next().value : null
+  }
+
+  async function detectLinkedInSelfProfileFromMenu() {
+    const buttons = [
+      ...document.querySelectorAll(
+        'button[aria-expanded], [role="button"][aria-expanded]',
+      ),
+    ].filter((button) =>
+      button.getClientRects().length > 0 &&
+      (button.getAttribute('aria-label')?.trim() === 'Me' ||
+        button.textContent.trim() === 'Me'),
+    )
+
+    if (buttons.length !== 1) return null
+
+    const meButton = buttons[0]
+    const wasOpen = meButton.getAttribute('aria-expanded') === 'true'
+    if (!wasOpen) meButton.click()
+
+    try {
+      for (let attempt = 0; attempt < 20; attempt++) {
+        if (meButton.getAttribute('aria-expanded') === 'true') {
+          const profileUrl = profileLinkInMenu(meButton)
+          if (profileUrl) return profileUrl
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, 75))
+      }
+
+      return null
+    } finally {
+      if (!wasOpen && meButton.getAttribute('aria-expanded') === 'true') {
+        meButton.click()
+      }
+    }
+  }
+  let selfProfileLookup = null
+  function detectLinkedInSelfProfile() {
+    if (!selfProfileLookup) {
+      selfProfileLookup = detectLinkedInSelfProfileFromMenu().finally(() => {
+        selfProfileLookup = null
+      })
+    }
+    return selfProfileLookup
+  }
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type !== 'GET_LINKEDIN_SELF_PROFILE') return
+    detectLinkedInSelfProfile().then(
+      (profileUrl) => sendResponse({ profileUrl }),
+      () => sendResponse({ profileUrl: null }),
+    )
+    return true
+  })
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type === 'PING_LINKEDIN_PANEL') {
+      sendResponse({ ready: true })
+    }
+  })
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type !== 'READ_LINKEDIN_ACCOUNT_DETAILS') return
+    updatePanel(true).then(
+      (details) => sendResponse({ details }),
+      () => sendResponse({ details: null }),
+    )
+    return true
+  })
+  const panelUpdateTimer = setInterval(updatePanel, 3000)
+  void updatePanel()
+  globalThis.teamWorkspacePanelLoaded = true
+})()
