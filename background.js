@@ -300,27 +300,24 @@ async function readProfileActivity(pageUrl, senderProfileUrl) {
           row.sender_account_id === sender.accountId
         )
       : null
-    const memberNames = new Map([[session.memberId, session.name]])
-    const otherMemberIds = [...new Set(
-      connections.map((row) => row.member_id),
-    )].filter((id) => id && id !== session.memberId)
-    if (otherMemberIds.length > 0) {
-      const membersUrl = new URL(`${supabaseUrl}/rest/v1/team_members`)
-      membersUrl.searchParams.set('select', 'id,name')
-      membersUrl.searchParams.set('id', `in.(${otherMemberIds.join(',')})`)
-      try {
-        const membersResponse = await fetch(membersUrl, {
-          headers: supabaseHeaders(session),
-        })
-        if (membersResponse.ok) {
-          for (const member of await membersResponse.json()) {
-            memberNames.set(member.id, member.name)
-          }
-        }
-      } catch (error) {
-        console.warn('Contact history member names could not be loaded:', error)
-      }
+    const historyResponse = await fetch(
+      `${supabaseUrl}/rest/v1/rpc/workspace_candidate_contact_history`,
+      {
+        method: 'POST',
+        headers: {
+          ...supabaseHeaders(session),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ p_profile_url: target.url }),
+      },
+    )
+
+    if (!historyResponse.ok) {
+      console.error('Team contact history lookup failed', historyResponse.status)
+      return { error: 'Could not load team contact history.' }
     }
+
+    const history = await historyResponse.json()
     return {
       connected: Boolean(ownConnection),
       accepted: Boolean(
@@ -331,15 +328,7 @@ async function readProfileActivity(pageUrl, senderProfileUrl) {
           row.sender_account_id === sender.accountId
         ))
       ),
-      history: connections.map((row) => ({
-        memberName: memberNames.get(row.member_id) || 'Unknown member',
-        accountName: row.sender?.display_name || 'Unknown account',
-        contactedAt: row.occurred_at,
-        status: row.status ?? (row.accepted_at ? 'accepted' : 'unknown'),
-        accountState: row.sender
-          ? (row.sender.archived_at ? 'suspended' : 'active')
-          : 'unknown',
-      })),
+      history,
       accountError: sender.error ?? null,
       hasOwnConnection: Boolean(ownConnection),
       ownStatus: ownConnection
@@ -524,5 +513,43 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   importCurrentLinkedInAccount(message.tabId)
     .then(sendResponse, (error) => sendResponse({ error: error.message }))
     .finally(() => { accountImportInProgress = false })
+  return true
+})
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type !== 'GET_TEAM_CONTACT_HISTORY') return
+
+  const target = parseLinkedInProfile(sender.url)
+  if (!sender.tab || !target) {
+    sendResponse({ error: 'Open a LinkedIn profile first.' })
+    return
+  }
+
+  async function loadTeamHistory() {
+    const session = await getWorkspaceSession()
+    if (!session) return { error: 'Sign in to Team Workspace first.' }
+
+    const response = await fetch(
+      `${supabaseUrl}/rest/v1/rpc/workspace_candidate_contact_history`,
+      {
+        method: 'POST',
+        headers: {
+          ...supabaseHeaders(session),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ p_profile_url: target.url }),
+      },
+    )
+
+    if (!response.ok) return { error: 'Could not refresh contact history.' }
+
+    const history = await response.json()
+    return Array.isArray(history)
+      ? { history }
+      : { error: 'Could not refresh contact history.' }
+  }
+
+  loadTeamHistory().then(sendResponse, () => {
+    sendResponse({ error: 'Could not refresh contact history.' })
+  })
   return true
 })

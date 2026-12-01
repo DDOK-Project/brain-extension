@@ -17,6 +17,60 @@
     applyPanelTheme(workspaceTheme)
   })
 
+  let historyRefreshPending = false
+  let lastHistorySnapshot = ''
+
+  function rememberContactHistory(history) {
+    const snapshot = JSON.stringify([location.pathname, history])
+    if (snapshot === lastHistorySnapshot) return
+
+    lastHistorySnapshot = snapshot
+    renderContactHistory(history)
+  }
+
+  async function refreshTeamHistory() {
+    const path = location.pathname
+
+    if (
+      historyRefreshPending ||
+      document.hidden ||
+      !panel.isConnected ||
+      memberControls.hidden ||
+      !/^\/in\/[^/]+\/?$/.test(path)
+    ) {
+      return
+    }
+
+    historyRefreshPending = true
+    const request = activityRequest
+
+    try {
+      const result = await chrome.runtime.sendMessage({
+        type: 'GET_TEAM_CONTACT_HISTORY',
+      })
+
+      if (
+        location.pathname === path &&
+        activityRequest === request &&
+        panel.isConnected &&
+        !memberControls.hidden &&
+        Array.isArray(result?.history)
+      ) {
+        rememberContactHistory(result.history)
+      }
+    } catch {
+      // Keep the current history visible if a background refresh fails.
+    } finally {
+      historyRefreshPending = false
+    }
+  }
+
+  setInterval(() => void refreshTeamHistory(), 5000)
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void refreshTeamHistory()
+  })
+
   panel.setAttribute('aria-label', 'Team Workspace')
   const title = document.createElement('strong')
   title.textContent = 'Team Workspace'
@@ -260,17 +314,28 @@
   })
   let activityPath = null
   let activityRequest = 0
-  async function loadProfileActivity() {
+  // Replace the function declaration.
+  async function loadProfileActivity(
+    verifiedSenderProfileUrl,
+    { quiet = false } = {},
+  ) {
     const path = location.pathname
+    const keepPanelVisible = quiet && activityPath === path
     const request = ++activityRequest
     activityPath = path
-    // profileActivity.textContent = 'Loading activity status…'
-    renderOutreachControls()
-    renderContactHistory([], 'Loading contact history…')
+
+    if (!keepPanelVisible) {
+      profileActivity.textContent = 'Loading activity status…'
+      renderOutreachControls()
+      renderContactHistory([], 'Loading contact history…')
+    }
+
     try {
       // Inside loadProfileActivity()
       const pageUrl = location.href
-      const senderProfileUrl = await detectLinkedInSelfProfile()
+      // Replace the existing senderProfileUrl assignment.
+      const senderProfileUrl =
+        verifiedSenderProfileUrl ?? await detectLinkedInSelfProfile()
       if (request !== activityRequest || location.pathname !== path) return
       const result = await chrome.runtime.sendMessage({
         type: 'GET_PROFILE_ACTIVITY',
@@ -279,10 +344,15 @@
       })
       if (request !== activityRequest || location.pathname !== path) return
       renderOutreachControls(result)
+      console.debug('[Workspace outreach controls]', {
+        hasOwnConnection: result?.hasOwnConnection,
+        accountError: result?.accountError,
+        error: result?.error,
+      })
       if (result?.error || !Array.isArray(result?.history)) {
         renderContactHistory([], 'Could not load contact history.')
       } else {
-        renderContactHistory(result.history)
+        rememberContactHistory(result.history)
       }
       // profileActivity.textContent =
       //   result?.error ??
@@ -365,11 +435,19 @@
   acceptButton.addEventListener('click', () => void logAction('LOG_ACCEPT'))
   let avatarProfilePath = null
   function readConnectionCountText(element) {
-    const parts = element.querySelectorAll(':scope > p')
-    if (parts.length === 2) {
-      return [...parts].map((part) => part.textContent.trim()).join(' ')
-    }
-    return element.textContent.trim()
+    const paragraphs = [...element.querySelectorAll(':scope > p')]
+    const rawText = paragraphs.length === 2
+      ? paragraphs.map((part) => part.textContent.trim()).join(' ')
+      : element.textContent
+
+    const text = rawText.replace(/\s+/g, ' ').trim()
+    const match = text.match(
+      /^(?:\d[\d,.]*\+?\s+followers?\s*(?:[·•|]\s*)?)?(\d[\d,.]*\+?)\s*connections?$/i,
+    )
+
+    if (!match) return ''
+
+    return `${match[1]} ${match[1] === '1' ? 'connection' : 'connections'}`
   }
   async function updatePanel(readOnly = false) {
     const path = location.pathname
@@ -429,7 +507,7 @@
       const countPattern = /^\d[\d,.]*\+?\s+connections?$/i
       connections = [...container.querySelectorAll('a[href*="connectionOf="]')]
         .filter((link) => link.getClientRects().length > 0)
-        .map((link) => link.textContent.trim())
+        .map(readConnectionCountText)
         .find((text) => countPattern.test(text))
       if (!connections) {
         connections = [...container.querySelectorAll('p, span, div')]
@@ -463,9 +541,40 @@
         }
       }
     }
-    const headline = profileCard
+    let headline = profileCard
       ?.querySelector('p.ekfjwt.ekfewa')
       ?.textContent.trim()
+
+    if (!headline && profileCard && profileHeading && contactLink) {
+      const nameRect = profileHeading.getBoundingClientRect()
+      const contactRect = contactLink.getBoundingClientRect()
+
+      const headlineLine = [...profileCard.querySelectorAll('p, div, span')].find(
+        (element) => {
+          if (
+            element.contains(profileHeading) ||
+            profileHeading.contains(element) ||
+            element.contains(contactLink) ||
+            contactLink.contains(element) ||
+            element.querySelector('p, div, span, a, button')
+          ) {
+            return false
+          }
+
+          const text = element.textContent.trim()
+          if (!text || !element.getClientRects().length) return false
+
+          const rect = element.getBoundingClientRect()
+          return (
+            rect.top >= nameRect.bottom - 2 &&
+            rect.bottom <= contactRect.top + 2 &&
+            Math.abs(rect.left - nameRect.left) < 16
+          )
+        },
+      )
+
+      headline = headlineLine?.textContent.trim()
+    }
     profileConnections.textContent = connections ?? ''
     profileConnections.hidden = !connections
     profileHeadline.textContent = headline ?? ''
@@ -666,20 +775,43 @@
     }
   }
   let selfProfileLookup = null
+
   function detectLinkedInSelfProfile() {
     if (!selfProfileLookup) {
-      selfProfileLookup = detectLinkedInSelfProfileFromMenu().finally(() => {
+      selfProfileLookup = (async () => {
+        const delays = [0, 250, 500, 1000, 2000]
+
+        for (const delay of delays) {
+          if (delay > 0) {
+            await new Promise((resolve) => setTimeout(resolve, delay))
+          }
+
+          const profileUrl = await detectLinkedInSelfProfileFromMenu()
+          if (profileUrl) return profileUrl
+        }
+
+        return null
+      })().finally(() => {
         selfProfileLookup = null
       })
     }
+
     return selfProfileLookup
   }
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message?.type !== 'GET_LINKEDIN_SELF_PROFILE') return
+
     detectLinkedInSelfProfile().then(
-      (profileUrl) => sendResponse({ profileUrl }),
+      (profileUrl) => {
+        sendResponse({ profileUrl })
+
+        if (profileUrl) {
+          void loadProfileActivity(profileUrl, { quiet: true })
+        }
+      },
       () => sendResponse({ profileUrl: null }),
     )
+
     return true
   })
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
