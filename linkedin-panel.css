@@ -436,3 +436,72 @@
 #team-workspace-panel[data-tw-theme="dark"] .tw-history-account--suspended {
   color: #ffb4af;
 }
+/* Brighter text in both themes. */
+#team-workspace-panel {
+  --tw-readable-text: #172635;
+  --tw-readable-secondary: #40566b;
+  --tw-timeline-divider: #d3dee7;
+}
+
+#team-workspace-panel[data-tw-theme="dark"] {
+  --tw-readable-text: #f1f6fc;
+  --tw-readable-secondary: #c2d2e2;
+  --tw-timeline-divider: #3d5369;
+}
+
+#team-workspace-panel .tw-contact-history h3,
+#team-workspace-panel .tw-history-summary,
+#team-workspace-panel .tw-history-metadata dd,
+#team-workspace-panel .tw-history-timeline li {
+  color: var(--tw-readable-text);
+}
+
+#team-workspace-panel .tw-history-metadata dt,
+#team-workspace-panel .tw-history-timeline time {
+  color: var(--tw-readable-secondary);
+}
+
+#team-workspace-panel .tw-history-timeline {
+  margin: 8px 0 0;
+  padding-inline-start: 20px;
+}
+
+#team-workspace-panel .tw-history-timeline li {
+  padding: 6px 0;
+  border-top: 1px solid var(--tw-timeline-divider);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.45;
+}
+
+#team-workspace-panel .tw-history-timeline time {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+/* Let history grow and use one scrollbar for the panel body. */
+#team-workspace-panel:not(.tw-minimized) {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  max-height: calc(100dvh - 24px);
+  overflow: hidden;
+}
+
+#team-workspace-panel:not(.tw-minimized) > .tw-toolbar {
+  flex: 0 0 auto;
+}
+
+#team-workspace-panel:not(.tw-minimized) > .tw-body {
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+
+#team-workspace-panel .tw-contact-history,
+#team-workspace-panel .tw-contact-history > ul {
+  max-height: none;
+  overflow: visible;
+}

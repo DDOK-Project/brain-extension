@@ -17,55 +17,77 @@
     applyPanelTheme(workspaceTheme)
   })
 
-  let historyRefreshPending = false
+  async function sendPanelMessage(message, timeoutMessage = 'The extension took too long to respond.') {
+    let timer
+    try {
+      return await Promise.race([
+        chrome.runtime.sendMessage(message),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(timeoutMessage)), 15000)
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  let historyRequest = null
+  let historyGeneration = 0
   let lastHistorySnapshot = ''
 
   function rememberContactHistory(history) {
     const snapshot = JSON.stringify([location.pathname, history])
     if (snapshot === lastHistorySnapshot) return
 
-    lastHistorySnapshot = snapshot
     renderContactHistory(history)
+    lastHistorySnapshot = snapshot
   }
 
   async function refreshTeamHistory() {
     const path = location.pathname
+    const generation = historyGeneration
 
     if (
-      historyRefreshPending ||
       document.hidden ||
       !panel.isConnected ||
       memberControls.hidden ||
-      !/^\/in\/[^/]+\/?$/.test(path)
+      activityPath !== path ||
+      !/^\/in\/[^/]+\/?$/.test(path) ||
+      (historyRequest?.path === path && historyRequest.generation === generation)
     ) {
       return
     }
 
-    historyRefreshPending = true
-    const request = activityRequest
+    const request = { path, generation }
+    historyRequest = request
+
+    function isCurrent() {
+      return historyRequest === request &&
+        historyGeneration === generation &&
+        location.pathname === path &&
+        activityPath === path &&
+        panel.isConnected &&
+        !memberControls.hidden
+    }
 
     try {
-      const result = await chrome.runtime.sendMessage({
+      const result = await sendPanelMessage({
         type: 'GET_TEAM_CONTACT_HISTORY',
+        pageUrl: location.href,
       })
 
-      if (
-        location.pathname === path &&
-        activityRequest === request &&
-        panel.isConnected &&
-        !memberControls.hidden &&
-        Array.isArray(result?.history)
-      ) {
-        rememberContactHistory(result.history)
-      }
+      if (!Array.isArray(result?.history)) throw new Error('History unavailable')
+      if (isCurrent()) rememberContactHistory(result.history)
     } catch {
-      // Keep the current history visible if a background refresh fails.
+      if (isCurrent() && !lastHistorySnapshot) {
+        renderContactHistory([], 'Could not load contact history.')
+      }
     } finally {
-      historyRefreshPending = false
+      if (historyRequest === request) historyRequest = null
     }
   }
 
-  setInterval(() => void refreshTeamHistory(), 5000)
+  const historyRefreshTimer = setInterval(() => void refreshTeamHistory(), 5000)
 
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) void refreshTeamHistory()
@@ -134,21 +156,20 @@
   acceptButton.before(statusLabel, saveStatusButton)
   acceptButton.hidden = true
   chatButton.hidden = true
-  statusSelect.addEventListener('change', () => {
-    saveStatusButton.disabled = !statusSelect.value
-  })
-  saveStatusButton.addEventListener('click', async () => {
-    const action = statusSelect.value
-    if (!action) return
-    statusSelect.disabled = true
-    saveStatusButton.disabled = true
-    try {
-      await logAction(action)
-    } finally {
-      statusSelect.disabled = false
-      statusSelect.value = ''
-      saveStatusButton.disabled = true
-    }
+  let activeAction = null
+
+  function syncActionButtons() {
+    const busy = activeAction !== null
+    connectButton.disabled = busy
+    acceptButton.disabled = busy
+    chatButton.disabled = busy
+    statusSelect.disabled = busy
+    saveStatusButton.disabled = busy || !statusSelect.value
+  }
+
+  statusSelect.addEventListener('change', syncActionButtons)
+  saveStatusButton.addEventListener('click', () => {
+    if (statusSelect.value) void logAction(statusSelect.value)
   })
   const contactHistory = document.createElement('section')
   contactHistory.className = 'tw-contact-history'
@@ -165,6 +186,7 @@
   memberLabel.after(contactHistory)
   const contactStatusLabels = {
     pending: 'Pending',
+    accept: 'Accepted',
     accepted: 'Accepted',
     chat: 'Chat',
     failed: 'Failed',
@@ -172,7 +194,7 @@
   }
   function renderOutreachControls(result) {
     const ready =
-      typeof result?.hasOwnConnection === 'boolean' && !result.accountError
+      typeof result?.hasOwnConnection === 'boolean' && !result.accountError && !result.error
     connectButton.hidden = !ready || result.hasOwnConnection
     statusLabel.hidden = !ready || !result.hasOwnConnection
     saveStatusButton.hidden = statusLabel.hidden
@@ -184,16 +206,37 @@
   renderOutreachControls()
   const contactDateFormatter = new Intl.DateTimeFormat('en', {
     dateStyle: 'medium',
-    timeZone: 'UTC',
+    timeZone: 'Asia/Tokyo',
   })
+  const timelineFormatter = new Intl.DateTimeFormat('en', {
+    timeZone: 'Asia/Tokyo',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  })
+  const timelineLabels = {
+    ...contactStatusLabels,
+    connect_sent: 'Connect request sent',
+    chat: 'Chat started',
+  }
+
   function renderContactHistory(entries = [], message = 'No contact history yet.') {
-    const rows = entries.map((entry) => {
+    const expanded = new Set(
+      [...contactHistoryList.querySelectorAll('details[open]')]
+        .map((details) => details.dataset.outreachId),
+    )
+    const rows = entries.filter((entry) => entry && typeof entry === 'object').map((entry) => {
       const row = document.createElement('li')
-      const date = contactDateFormatter.format(new Date(entry.contactedAt))
+      const contactedAt = new Date(entry.contactedAt ?? NaN)
+      const date = Number.isFinite(contactedAt.getTime())
+        ? contactDateFormatter.format(contactedAt)
+        : ''
       const status = contactStatusLabels[entry.status] ?? 'Unknown status'
       const accountName = document.createElement('span')
       accountName.className = `tw-history-account--${entry.accountState}`
-      accountName.textContent = entry.accountName
+      accountName.textContent = `${entry.memberName} · ${entry.accountName}`
       const stateLabel = {
         active: 'Active',
         suspended: 'Suspended',
@@ -219,6 +262,10 @@
       statusBadge.append(icon, status)
       const details = document.createElement('details')
       details.className = 'tw-history-entry'
+      if (entry.outreachId != null) {
+        details.dataset.outreachId = String(entry.outreachId)
+        details.open = expanded.has(details.dataset.outreachId)
+      }
 
       const summary = document.createElement('summary')
       summary.className = 'tw-history-summary'
@@ -245,6 +292,25 @@
       }
 
       details.append(summary, metadata)
+
+      if (Array.isArray(entry.timeline) && entry.timeline.length > 0) {
+        const timeline = document.createElement('ol')
+        timeline.className = 'tw-history-timeline'
+
+        for (const event of entry.timeline) {
+          const date = new Date(event?.recordedAt ?? NaN)
+          if (!Number.isFinite(date.getTime())) continue
+
+          const item = document.createElement('li')
+          const time = document.createElement('time')
+          time.dateTime = date.toISOString()
+          time.textContent = timelineFormatter.format(date)
+          item.append(`${timelineLabels[event.stage] ?? 'Status updated'} · `, time)
+          timeline.append(item)
+        }
+
+        if (timeline.childElementCount > 0) details.append(timeline)
+      }
       row.append(details)
       return row
     })
@@ -314,7 +380,6 @@
   })
   let activityPath = null
   let activityRequest = 0
-  // Replace the function declaration.
   async function loadProfileActivity(
     verifiedSenderProfileUrl,
     { quiet = false } = {},
@@ -325,110 +390,107 @@
     activityPath = path
 
     if (!keepPanelVisible) {
+      historyGeneration++
+      lastHistorySnapshot = ''
       profileActivity.textContent = 'Loading activity status…'
+      profileActivity.hidden = false
       renderOutreachControls()
       renderContactHistory([], 'Loading contact history…')
     }
 
+    void refreshTeamHistory()
+
     try {
-      // Inside loadProfileActivity()
       const pageUrl = location.href
-      // Replace the existing senderProfileUrl assignment.
       const senderProfileUrl =
         verifiedSenderProfileUrl ?? await detectLinkedInSelfProfile()
       if (request !== activityRequest || location.pathname !== path) return
-      const result = await chrome.runtime.sendMessage({
+
+      const result = await sendPanelMessage({
         type: 'GET_PROFILE_ACTIVITY',
         pageUrl,
         senderProfileUrl,
       })
       if (request !== activityRequest || location.pathname !== path) return
+
       renderOutreachControls(result)
-      console.debug('[Workspace outreach controls]', {
-        hasOwnConnection: result?.hasOwnConnection,
-        accountError: result?.accountError,
-        error: result?.error,
-      })
-      if (result?.error || !Array.isArray(result?.history)) {
-        renderContactHistory([], 'Could not load contact history.')
-      } else {
-        rememberContactHistory(result.history)
-      }
-      // profileActivity.textContent =
-      //   result?.error ??
-      //   result?.accountError ??
-      //   (typeof result?.hasOwnConnection !== 'boolean'
-      //     ? 'Could not verify the sending account. Reload the extension and refresh this tab.'
-      //     : `Connect: ${result.connected ? 'Logged' : 'Not logged'} · ` +
-      //       `Accept: ${result.accepted ? 'Logged' : 'Not logged'}`)
+      const error = result?.error || result?.accountError ||
+        (typeof result?.hasOwnConnection !== 'boolean'
+          ? 'Could not verify the sending LinkedIn account.'
+          : '')
+      profileActivity.textContent = error
+      profileActivity.hidden = !error
     } catch {
       if (request === activityRequest && location.pathname === path) {
+        renderOutreachControls()
         profileActivity.textContent = 'Could not load activity status.'
-        renderContactHistory([], 'Could not load contact history.')
+        profileActivity.hidden = false
       }
     }
   }
   async function logAction(type) {
-    if (connectButton.disabled || acceptButton.disabled) return
+    if (activeAction || memberControls.hidden || !panel.isConnected) return
 
-    connectButton.disabled = true
-    acceptButton.disabled = true
-    actionStatus.textContent = 'Saving…'
+    const action = { pageUrl: location.href }
+    const isCurrent = () => activeAction === action && location.href === action.pageUrl
+    activeAction = action
+    syncActionButtons()
+    actionStatus.textContent = 'Checking LinkedIn account…'
+
+    let senderProfileUrl
+    let saveRequested = false
 
     try {
-      const pageUrl = location.href
-      const senderProfileUrl = await detectLinkedInSelfProfile()
-
-      if (location.href !== pageUrl) return
-
+      senderProfileUrl = await detectLinkedInSelfProfile()
+      if (!isCurrent()) return
       if (!senderProfileUrl) {
         actionStatus.textContent = 'Could not identify your active LinkedIn account.'
         return
       }
 
-      if (type === 'LOG_CONNECT') {
-        await updatePanel(true)
-        if (location.href !== pageUrl) return
-      }
-
-      const displayName = profileSummary.textContent.trim()
-
-      const candidateDetails =
-        type === 'LOG_CONNECT' &&
-        avatarProfilePath === location.pathname &&
-        displayName &&
-        displayName !== 'LinkedIn profile'
+      const details = type === 'LOG_CONNECT' ? await updatePanel(true) : null
+      if (!isCurrent()) return
+      const candidateDetails = details ?? (
+        type === 'LOG_CONNECT' && avatarProfilePath === location.pathname
           ? {
-              profileUrl: pageUrl,
-              display_name: displayName,
-              connection_count: profileConnections.textContent
-                .trim()
+              profileUrl: action.pageUrl,
+              display_name: profileSummary.textContent === 'LinkedIn profile'
+                ? null
+                : profileSummary.textContent.trim(),
+              connection_count: profileConnections.textContent.trim()
                 .replace(/\s+connections?$/i, ''),
               headline: profileHeadline.textContent.trim(),
               location: profileLocationLine.textContent.trim(),
-              avatar_url: profileAvatar.hidden
-                ? null
-                : profileAvatar.getAttribute('src'),
+              avatar_url: profileAvatar.hidden ? null : profileAvatar.getAttribute('src'),
             }
           : null
+      )
 
-      const result = await chrome.runtime.sendMessage({
+      actionStatus.textContent = 'Saving…'
+      saveRequested = true
+      const result = await sendPanelMessage({
         type,
-        pageUrl,
+        pageUrl: action.pageUrl,
         senderProfileUrl,
         candidateDetails,
-      })
+      }, 'No save confirmation received. Check Contact history before retrying.')
 
-      if (location.href !== pageUrl) return
-
-      actionStatus.textContent = result?.message ?? 'Could not save the action.'
-      await loadProfileActivity()
-    } catch {
-      actionStatus.textContent =
-        'Could not reach the extension. Refresh and try again.'
+      if (!isCurrent()) return
+      actionStatus.textContent = result?.message ?? 'No save confirmation received.'
+      statusSelect.value = ''
+    } catch (error) {
+      if (isCurrent()) {
+        actionStatus.textContent = error?.message || 'Could not reach the extension.'
+      }
     } finally {
-      connectButton.disabled = false
-      acceptButton.disabled = false
+      if (activeAction === action) {
+        if (isCurrent() && saveRequested) {
+          historyGeneration++
+          void loadProfileActivity(senderProfileUrl, { quiet: true })
+        }
+        activeAction = null
+        syncActionButtons()
+      }
     }
   }
   connectButton.addEventListener('click', () => void logAction('LOG_CONNECT'))
@@ -449,15 +511,72 @@
 
     return `${match[1]} ${match[1] === '1' ? 'connection' : 'connections'}`
   }
+
+  function readLocationBesideContactInfo(contactLink, profileCard) {
+    const linkRect = contactLink.getBoundingClientRect()
+
+    for (
+      let element = contactLink;
+      element && element !== profileCard && profileCard.contains(element);
+      element = element.parentElement
+    ) {
+      for (let node = element.previousSibling; node; node = node.previousSibling) {
+        const text = node.textContent?.trim().replace(/[\s·•|]+$/, '')
+        if (!text) continue
+
+        const range = document.createRange()
+        range.selectNodeContents(node)
+        const rect = range.getBoundingClientRect()
+
+        const sameLine =
+          rect.height > 0 &&
+          rect.left < linkRect.left &&
+          rect.top < linkRect.bottom &&
+          rect.bottom > linkRect.top
+
+        if (sameLine) return text
+
+        // Stop at the first piece of text outside the contact-info line.
+        break
+      }
+    }
+
+    return null
+  }
+
+  let memberStatusRequest = null
+  let sessionGeneration = 0
+
+  function getMemberStatus() {
+    if (!memberStatusRequest) {
+      const request = sendPanelMessage({ type: 'GET_MEMBER_STATUS' })
+        .finally(() => {
+          if (memberStatusRequest === request) memberStatusRequest = null
+        })
+      memberStatusRequest = request
+    }
+    return memberStatusRequest
+  }
+
   async function updatePanel(readOnly = false) {
     const path = location.pathname
     if (avatarProfilePath !== path) {
+      historyGeneration++
+      activityRequest++
+      activityPath = null
+      lastHistorySnapshot = ''
+
+      renderOutreachControls()
+      renderContactHistory([], 'Loading contact history…')
+      profileActivity.textContent = ''
+      profileActivity.hidden = true
       avatarProfilePath = path
       profileAvatar.hidden = true
       profileAvatar.removeAttribute('src')
+      activeAction = null
       actionStatus.textContent = ''
       statusSelect.value = ''
-      saveStatusButton.disabled = true
+      syncActionButtons()
     }
     if ((panelClosed && readOnly !== true) || !/^\/in\/[^/]+\/?$/.test(path)) {
       panel.remove()
@@ -600,6 +719,9 @@
       }
       if (candidates.length > 1) break
     }
+    if (!profileLocation && profileCard && contactLink) {
+      profileLocation = readLocationBesideContactInfo(contactLink, profileCard)
+    }
     profileLocationLine.textContent = profileLocation ?? ''
     profileLocationLine.hidden = !profileLocation
     if (contactLink && profileCard && profileHeading) {
@@ -657,11 +779,10 @@
         connection_count: connections?.replace(/\s+connections?$/i, '') || null,
       }
     }
+    const generation = sessionGeneration
     try {
-      const status = await chrome.runtime.sendMessage({
-        type: 'GET_MEMBER_STATUS',
-      })
-      if (panelClosed || location.pathname !== path) return
+      const status = await getMemberStatus()
+      if (panelClosed || location.pathname !== path || generation !== sessionGeneration) return
       const signedIn = status?.signedIn === true
       signInPrompt.textContent =
         'Sign in from the extension icon to view and log activity.'
@@ -676,10 +797,12 @@
     } catch (error) {
       if (error?.message?.includes('Extension context invalidated')) {
         clearInterval(panelUpdateTimer)
+        clearInterval(historyRefreshTimer)
+        clearInterval(routeTimer)
         panel.remove()
         return
       }
-      if (panelClosed || location.pathname !== path) return
+      if (panelClosed || location.pathname !== path || generation !== sessionGeneration) return
       console.error('Panel session check failed:', error)
       memberControls.hidden = true
       signInPrompt.hidden = false
@@ -688,6 +811,15 @@
   }
   chrome.runtime.onMessage.addListener((message) => {
     if (message?.type === 'WORKSPACE_SESSION_CHANGED') {
+      sessionGeneration++
+      memberStatusRequest = null
+      activeAction = null
+      statusSelect.value = ''
+      actionStatus.textContent = ''
+      syncActionButtons()
+      memberControls.hidden = true
+      historyGeneration++
+      activityRequest++
       activityPath = null
       void updatePanel()
     }
@@ -698,7 +830,7 @@
     void updatePanel()
     sendResponse({ ok: true })
   })
-    function profileLinkInMenu(meButton) {
+  function profileLinkInMenu(meButton) {
     const menuId = meButton.getAttribute('aria-controls')
     const isVisible = (element) => element.getClientRects().length > 0
     let menu = menuId ? document.getElementById(menuId) : null
@@ -827,7 +959,16 @@
     )
     return true
   })
-  const panelUpdateTimer = setInterval(updatePanel, 3000)
+  const panelUpdateTimer = setInterval(() => {
+    if (!document.hidden && !panelClosed) void updatePanel()
+  }, 3000)
+
+  const routeTimer = setInterval(() => {
+    if (!document.hidden && !panelClosed && avatarProfilePath !== location.pathname) {
+      void updatePanel()
+    }
+  }, 250)
+
   void updatePanel()
   globalThis.teamWorkspacePanelLoaded = true
 })()

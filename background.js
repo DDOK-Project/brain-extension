@@ -518,8 +518,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type !== 'GET_TEAM_CONTACT_HISTORY') return
 
-  const target = parseLinkedInProfile(sender.url)
-  if (!sender.tab || !target) {
+  let senderOrigin
+
+  try {
+    senderOrigin = new URL(sender.url).origin
+  } catch {
+    sendResponse({ error: 'Open a LinkedIn profile first.' })
+    return
+  }
+
+  const target = parseLinkedInProfile(message.pageUrl)
+
+  if (
+    !sender.tab ||
+    !['https://www.linkedin.com', 'https://linkedin.com'].includes(senderOrigin) ||
+    !target ||
+    new URL(message.pageUrl).origin !== senderOrigin
+  ) {
     sendResponse({ error: 'Open a LinkedIn profile first.' })
     return
   }
