@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Team Workspace Activity</title>
+    <link rel="stylesheet" href="popup.css" />
+    <link rel="stylesheet" href="popup-window.css" />
+    <script src="popup.js" defer></script>
+    <script src="popup-layout.js" defer></script>
+  </head>
+  <body>
+    <header class="workspace-window-title">
+      <img src="icons/workspace-32.png" alt="" width="24" height="24" />
+      <h1>Team Workspace</h1>
+    </header>
+
+    <main class="workspace-window-content">
+      <form id="sign-in-form">
+        <label>
+          Workspace email
+          <input name="email" type="email" autocomplete="username" required />
+        </label>
+
+        <label>
+          Workspace password
+          <input
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            required
+          />
+        </label>
+
+        <button type="submit">Sign in</button>
+      </form>
+
+      <p id="auth-status" role="status"></p>
+
+      <section id="linkedin-accounts" aria-label="LinkedIn accounts" hidden>
+        <h2>LinkedIn accounts</h2>
+        <ul id="linkedin-account-list"></ul>
+
+        <button id="add-linkedin-account" type="button" hidden>
+          Add this LinkedIn account
+        </button>
+        <p id="linkedin-import-status" role="status" hidden></p>
+      </section>
+
+      <button id="extension-logout" type="button" hidden>Log out</button>
+      <button id="show-linkedin-panel" type="button">Show panel</button>
+    </main>
+  </body>
+</html>

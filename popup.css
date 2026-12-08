@@ -1,0 +1,189 @@
+:root {
+  color-scheme: light;
+  --tw-ink: #172b36;
+  --tw-muted: #526875;
+  --tw-teal: #145c52;
+  --tw-teal-soft: #e7f3ef;
+  --tw-border: #dbe5e8;
+  --tw-surface: #f4f7f8;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  padding: 18px;
+  background: var(--tw-surface);
+  color: var(--tw-ink);
+  font: 13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+body > :is(h1, h2),
+header :is(h1, h2) {
+  font-size: 18px;
+  font-weight: 750;
+  letter-spacing: -0.025em;
+}
+
+#auth-status {
+  margin: 4px 0 14px;
+  color: var(--tw-muted);
+}
+
+#auth-status:empty {
+  display: none;
+}
+
+#linkedin-accounts {
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid var(--tw-border);
+  border-radius: 12px;
+  background: #fff;
+}
+
+#linkedin-accounts :is(h2, h3) {
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+#linkedin-account-list {
+  display: grid;
+  gap: 3px;
+  max-height: 190px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+#linkedin-account-list li {
+  padding: 7px 9px;
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+}
+
+#linkedin-account-list li[aria-label$=", active LinkedIn account"] {
+  background: var(--tw-teal-soft);
+  color: var(--tw-teal);
+  font-weight: 700;
+}
+
+#linkedin-accounts [role="status"] {
+  margin-top: 8px;
+  color: var(--tw-muted);
+  font-size: 12px;
+}
+
+#sign-in-form {
+  display: grid;
+  gap: 8px;
+}
+
+label {
+  font-weight: 600;
+}
+
+input,
+button {
+  min-height: 36px;
+  border: 1px solid var(--tw-border);
+  border-radius: 8px;
+  font: inherit;
+}
+
+input {
+  width: 100%;
+  padding: 8px 10px;
+  background: #fff;
+  color: var(--tw-ink);
+  margin-top: 1px;
+}
+
+button {
+  padding: 7px 11px;
+  background: #fff;
+  color: var(--tw-teal);
+  font-weight: 650;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: var(--tw-teal-soft);
+}
+
+#sign-in-form button[type="submit"],
+#linkedin-account-list + button,
+#add-linkedin-account {
+  width: 100%;
+  border-color: var(--tw-teal);
+  background: var(--tw-teal);
+  color: #fff;
+}
+
+#linkedin-account-list + button,
+#add-linkedin-account {
+  margin-top: 10px;
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+:is(button, input):focus-visible {
+  outline: 0.5px solid var(--tw-teal);
+}
+html,
+body {
+  width: 340px;
+  min-width: 340px;
+  max-width: none;
+}
+
+#sign-in-form + #show-linkedin-panel,
+#show-linkedin-panel {
+  white-space: nowrap;
+  margin-top: 0.5em !important;
+}
+
+.tw-theme-toggle {
+  margin: 8px 0 4px;
+}
+
+:root[data-tw-theme="dark"] {
+  color-scheme: dark;
+  --tw-ink: #e8f0f5;
+  --tw-muted: #b0c0cc;
+  --tw-teal: #80dcc6;
+  --tw-teal-soft: #23433e;
+  --tw-border: #354553;
+  --tw-surface: #111820;
+}
+
+[data-tw-theme="dark"] :is(#linkedin-accounts, input, button) {
+  background: #18232d;
+}
+
+[data-tw-theme="dark"] :is(
+  #sign-in-form button[type="submit"],
+  #linkedin-account-list + button,
+  #add-linkedin-account
+) {
+  background: var(--tw-teal);
+  color: #102820;
+}
